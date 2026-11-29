@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/codinci/customerorders/internal/graph"
+	"github.com/codinci/customerorders/internal/store/memory"
 	"log"
 	"net/http"
 	"os"
@@ -22,7 +23,7 @@ func main() {
 		port = defaultPort
 	}
 
-	srv := handler.New(graph.NewExecutableSchema(graph.Config{Resolvers: graph.NewResolver()}))
+	srv := handler.New(graph.NewExecutableSchema(graph.Config{Resolvers: graph.NewResolver(memory.New())}))
 
 	srv.AddTransport(transport.Options{})
 	srv.AddTransport(transport.GET{})

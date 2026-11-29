@@ -7,6 +7,7 @@ import (
 	"github.com/99designs/gqlgen/graphql/handler"
 
 	"github.com/codinci/customerorders/internal/graph"
+	"github.com/codinci/customerorders/internal/store/memory"
 )
 
 // newTestClient builds a GraphQL test client around a fresh Resolver, so each
@@ -14,7 +15,7 @@ import (
 func newTestClient(t *testing.T) *client.Client {
 	t.Helper()
 	srv := handler.NewDefaultServer(graph.NewExecutableSchema(graph.Config{
-		Resolvers: graph.NewResolver(),
+		Resolvers: graph.NewResolver(memory.New()),
 	}))
 	return client.New(srv)
 }
