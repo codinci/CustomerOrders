@@ -6,11 +6,10 @@ package graph
 
 import (
 	"context"
-	"fmt"
-	"time"
 
+	"github.com/codinci/customerorders/internal/domain"
 	"github.com/codinci/customerorders/internal/graph/model"
-	"github.com/google/uuid"
+	"github.com/codinci/customerorders/internal/graph/scalar"
 )
 
 // Orders is the resolver for the orders field.
@@ -20,27 +19,16 @@ func (r *customerResolver) Orders(ctx context.Context, obj *model.Customer) ([]*
 
 // CreateCustomer is the resolver for the createCustomer field.
 func (r *mutationResolver) CreateCustomer(ctx context.Context, input model.CreateCustomerInput) (*model.Customer, error) {
+	if err := domain.ValidateNewCustomer(input.Name, input.PhoneNumber); err != nil {
+		return nil, toGraphQLError(err)
+	}
 
-	id, err := uuid.NewV7()
+	customer, err := r.store.CreateCustomer(ctx, input.Name, input.PhoneNumber)
 	if err != nil {
-		return nil, fmt.Errorf("generate customer ID: %w", err)
+		return nil, toGraphQLError(err)
 	}
 
-	record := customerRecord{
-		ID:          id.String(),
-		Name:        input.Name,
-		PhoneNumber: input.PhoneNumber,
-	}
-
-	r.mu.Lock()
-	r.customers = append(r.customers, record)
-	r.mu.Unlock()
-
-	return &model.Customer{
-		ID:          record.ID,
-		Name:        record.Name,
-		PhoneNumber: record.PhoneNumber,
-	}, nil
+	return customerToModel(customer), nil
 }
 
 // PlaceOrder is the resolver for the placeOrder field.
@@ -48,56 +36,23 @@ func (r *mutationResolver) PlaceOrder(
 	ctx context.Context,
 	input model.PlaceOrderInput,
 ) (*model.Order, error) {
-	if input.Quantity <= 0 {
-		return nil, fmt.Errorf("quantity must be greater than zero")
-	}
-
-	if input.Price.IsNegative() {
-		return nil, fmt.Errorf("price must not be negative")
-	}
-
-	id, err := uuid.NewV7()
-	if err != nil {
-		return nil, fmt.Errorf("generate order ID: %w", err)
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	customerExists := false
-
-	for _, customer := range r.customers {
-		if customer.ID == input.CustomerID {
-			customerExists = true
-			break
-		}
-	}
-
-	if !customerExists {
-		return nil, fmt.Errorf(
-			"customer %s not found",
-			input.CustomerID,
-		)
-	}
-
-	order := orderRecord{
-		ID:         id.String(),
+	in := domain.PlaceOrderInput{
 		CustomerID: input.CustomerID,
 		Product:    input.Product,
 		Quantity:   input.Quantity,
-		Price:      input.Price,
-		CreatedAt:  time.Now().UTC(),
+		Price:      input.Price.Decimal,
 	}
 
-	r.orders = append(r.orders, order)
+	if err := in.Validate(); err != nil {
+		return nil, toGraphQLError(err)
+	}
 
-	return &model.Order{
-		ID:        order.ID,
-		Product:   order.Product,
-		Quantity:  order.Quantity,
-		Price:     order.Price,
-		CreatedAt: order.CreatedAt,
-	}, nil
+	order, err := r.store.PlaceOrder(ctx, in)
+	if err != nil {
+		return nil, toGraphQLError(err)
+	}
+
+	return orderToModel(order), nil
 }
 
 // Customer is the resolver for the customer field.
@@ -107,43 +62,30 @@ func (r *orderResolver) Customer(ctx context.Context, obj *model.Order) (*model.
 
 // Customers is the resolver for the customers field.
 func (r *queryResolver) Customers(ctx context.Context) ([]*model.Customer, error) {
-
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	customers := make([]*model.Customer, 0, len(r.customers))
-
-	for _, record := range r.customers {
-		customers = append(customers, &model.Customer{
-			ID:          record.ID,
-			Name:        record.Name,
-			PhoneNumber: record.PhoneNumber,
-		})
+	customers, err := r.store.ListCustomers(ctx)
+	if err != nil {
+		return nil, toGraphQLError(err)
 	}
 
-	return customers, nil
+	out := make([]*model.Customer, 0, len(customers))
+	for _, c := range customers {
+		out = append(out, customerToModel(c))
+	}
+	return out, nil
 }
 
 // Orders is the resolver for the orders field.
-func (r *queryResolver) Orders(
-	ctx context.Context,
-) ([]*model.Order, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	orders := make([]*model.Order, 0, len(r.orders))
-
-	for _, order := range r.orders {
-		orders = append(orders, &model.Order{
-			ID:        order.ID,
-			Product:   order.Product,
-			Quantity:  order.Quantity,
-			Price:     order.Price,
-			CreatedAt: order.CreatedAt,
-		})
+func (r *queryResolver) Orders(ctx context.Context) ([]*model.Order, error) {
+	orders, err := r.store.ListOrders(ctx, "")
+	if err != nil {
+		return nil, toGraphQLError(err)
 	}
 
-	return orders, nil
+	out := make([]*model.Order, 0, len(orders))
+	for _, o := range orders {
+		out = append(out, orderToModel(o))
+	}
+	return out, nil
 }
 
 // Customer returns CustomerResolver implementation.
@@ -162,3 +104,23 @@ type customerResolver struct{ *Resolver }
 type mutationResolver struct{ *Resolver }
 type orderResolver struct{ *Resolver }
 type queryResolver struct{ *Resolver }
+
+// customerToModel converts a domain customer into its GraphQL model.
+func customerToModel(c domain.Customer) *model.Customer {
+	return &model.Customer{
+		ID:          c.ID,
+		Name:        c.Name,
+		PhoneNumber: c.PhoneNumber,
+	}
+}
+
+// orderToModel converts a domain order into its GraphQL model.
+func orderToModel(o domain.Order) *model.Order {
+	return &model.Order{
+		ID:        o.ID,
+		Product:   o.Product,
+		Quantity:  o.Quantity,
+		Price:     scalar.Decimal{Decimal: o.Price},
+		CreatedAt: o.CreatedAt,
+	}
+}
